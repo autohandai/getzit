@@ -2,6 +2,12 @@
 
 All notable changes to Zit. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- MCP `zit_status` lists at most three reasons per change, as the CLI does, with the rest counted in `omitted`; `zit_show` still gives them all. A repository with many stale changes produced a single 28.6 MB response line, and the client dropped the connection.
+
 ## 0.1.3 - 2026-10-27
 
 ### Added

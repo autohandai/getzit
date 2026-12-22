@@ -223,3 +223,32 @@ fn an_agent_can_claim_work_and_learn_who_holds_the_rest() {
     let holder = status["workspaces"].as_array().unwrap().iter().find(|w| w["id"] == a["id"]).unwrap();
     assert_eq!(holder["claims"], json!(["src/lib.rs"]));
 }
+
+/// A stale change with many conflicts stays short in the overview and complete in `zit_show`.
+#[test]
+fn status_caps_the_reasons_of_a_stale_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start_with(&cli(dir.path()), &["--integrator"]);
+    let source = |n: u32| (0..10).map(|i| format!("pub fn f{i}() -> u32 {{ {n} }}\n")).collect::<String>();
+    let mut ids = Vec::new();
+    let spaces: Vec<Value> =
+        ["first", "second"].map(|intent| server.call("zit_materialise", json!({"intent": intent})).1).into();
+    for (n, ws) in (1..).zip(&spaces) {
+        write(Path::new(ws["path"].as_str().unwrap()), &[("src/many.rs", source(n).as_str())]);
+        let (err, rec) = server.call("zit_record", json!({"workspace": ws["id"], "dispose": true}));
+        assert!(!err, "{rec}");
+        ids.push(rec["change"]["id"].clone());
+    }
+    let (err, accepted) = server.call("zit_accept", json!({"change": ids[0]}));
+    assert!(!err, "{accepted}");
+
+    let (_, shown) = server.call("zit_show", json!({"change": ids[1]}));
+    let all = shown["detail"].as_array().unwrap().len();
+    assert!(all >= 10, "{shown}");
+    let (_, status) = server.call("zit_status", json!({}));
+    let row = &status["changes"][0];
+    assert_eq!(row["id"], ids[1]);
+    assert_eq!(row["detail"].as_array().unwrap().len(), 3);
+    assert!(row["merge"]["reasons"].as_array().unwrap().len() <= 3);
+    assert!(row["omitted"].as_u64().unwrap() >= all as u64 - 3, "{row}");
+}

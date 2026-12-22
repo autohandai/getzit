@@ -103,7 +103,7 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// Reasons shown per change in the overview; `show` lists them all.
-const MAX_REASONS: usize = 3;
+pub const MAX_REASONS: usize = 3;
 
 pub fn overview_text(o: &Overview) -> String {
     let mut out = String::new();
