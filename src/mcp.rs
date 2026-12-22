@@ -15,6 +15,24 @@ use std::path::Path;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// The overview is one JSON-RPC line, and clients drop the connection on an oversized one. A stale
+/// change can carry thousands of conflicts, so each row keeps the first few, as `zit status` prints.
+fn brief(mut overview: Value) -> Value {
+    for row in overview["changes"].as_array_mut().into_iter().flatten() {
+        let mut omitted = 0;
+        for list in ["/detail", "/merge/reasons"] {
+            if let Some(items) = row.pointer_mut(list).and_then(Value::as_array_mut) {
+                omitted = omitted.max(items.len().saturating_sub(crate::view::MAX_REASONS));
+                items.truncate(crate::view::MAX_REASONS);
+            }
+        }
+        if omitted > 0 {
+            row["omitted"] = json!(omitted);
+        }
+    }
+    overview
+}
+
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
@@ -69,7 +87,7 @@ fn all_tools() -> Value {
         ),
         tool(
             "zit_status",
-            "Everything that exists: the current state, every speculative change with its derived status (speculative, verified, invalid + reason), every live workspace.",
+            "Everything that exists: the current state, every speculative change with its derived status (speculative, verified, invalid + reason), every live workspace. Lists the first few reasons per change; `omitted` counts the rest and zit_show gives them all.",
             json!({}),
             &[],
         ),
@@ -171,7 +189,7 @@ fn call(cwd: &Path, client: &str, integrator: bool, name: &str, args: &Value) ->
                 let dispose = args["dispose"].as_bool().unwrap_or(false);
                 json!(api::record(&repo, text(args, "workspace")?, &opts, dispose)?)
             }
-            "zit_status" => json!(api::overview(&repo)?),
+            "zit_status" => brief(json!(api::overview(&repo)?)),
             "zit_show" => json!(api::detail(&repo, &change()?)?),
             "zit_log" => json!(api::log(&repo, args["limit"].as_u64().map(|n| n as usize))?),
             "zit_diff" => {
