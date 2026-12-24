@@ -40,13 +40,17 @@ impl Server {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        self.request_frame(method, params).0
+    }
+
+    fn request_frame(&mut self, method: &str, params: Value) -> (Value, usize) {
         self.next_id += 1;
         self.send(json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}));
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(reply["id"], self.next_id);
-        reply
+        (reply, line.len())
     }
 
     /// Call a tool; returns (is_error, structured payload).
@@ -251,4 +255,133 @@ fn status_caps_the_reasons_of_a_stale_change() {
     assert_eq!(row["detail"].as_array().unwrap().len(), 3);
     assert!(row["merge"]["reasons"].as_array().unwrap().len() <= 3);
     assert!(row["omitted"].as_u64().unwrap() >= all as u64 - 3, "{row}");
+}
+
+fn status_page(server: &mut Server, args: Value, budget: usize) -> Value {
+    let (reply, bytes) = server.request_frame("tools/call", json!({"name":"zit_status","arguments":args}));
+    assert!(bytes <= budget, "status frame: {bytes} > {budget}");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn status_paginates_all_three_inventories_without_dropping_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = cli(dir.path());
+    let mut server = Server::start(&cli);
+    for i in 0..12 {
+        let (err, ws) = server.call("zit_materialise", json!({"intent":format!("change {i}")}));
+        assert!(!err);
+        let path = Path::new(ws["path"].as_str().unwrap());
+        write(path, &[(&format!("unique-{i}.txt"), "test\n")]);
+        let (err, rec) = server.call(
+            "zit_record",
+            json!({"workspace":ws["id"],"dispose":true,
+            "summary":"Olá \"\\\n".repeat(90)}),
+        );
+        assert!(!err, "{rec}");
+    }
+    for i in 0..5 {
+        let (err, _) = server.call("zit_materialise", json!({"intent":format!("live {i}")}));
+        assert!(!err);
+    }
+    for i in 0..2 {
+        let worktree = dir.path().join(format!("ordinary-{i}"));
+        common::git(&cli.root, &["worktree", "add", "--detach", worktree.to_str().unwrap(), "HEAD"]);
+    }
+    let expected = cli.run(&["status", "--json"]).ok().json();
+    let mut received = json!({"changes":[],"workspaces":[],"git_worktrees":[]});
+    let mut cursor = Value::Null;
+    let mut pages = 0;
+    loop {
+        let mut args = json!({"max_bytes":4096});
+        if !cursor.is_null() {
+            args["cursor"] = cursor.clone();
+        }
+        let page = status_page(&mut server, args, 4096);
+        assert_eq!(page["current"], expected["current"]);
+        pages += 1;
+        assert!(pages < 30, "cursor does not advance");
+        for kind in ["changes", "workspaces", "git_worktrees"] {
+            assert_eq!(page["pagination"]["total"][kind], expected[kind].as_array().unwrap().len());
+            assert_eq!(page["pagination"]["returned"][kind], page[kind].as_array().unwrap().len());
+            received[kind].as_array_mut().unwrap().extend_from_slice(page[kind].as_array().unwrap());
+        }
+        cursor = page["pagination"]["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert!(pages > 1);
+    for kind in ["changes", "workspaces", "git_worktrees"] {
+        assert_eq!(received[kind], expected[kind], "{kind}");
+    }
+    assert_eq!(server.request("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn status_oversized_change_has_recoverable_preview_and_cursor_detects_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = cli(dir.path());
+    let mut server = Server::start(&cli);
+    let (_, ws) = server.call("zit_materialise", json!({"intent":"large"}));
+    write(Path::new(ws["path"].as_str().unwrap()), &[("new.txt", "new")]);
+    let summary = "quoted \"\\🦀\n".repeat(2000);
+    let (err, rec) = server.call("zit_record", json!({"workspace":ws["id"],"summary":summary,"dispose":true}));
+    assert!(!err, "{rec}");
+    let id = rec["change"]["id"].as_str().unwrap();
+    let (_, live) = server.call("zit_materialise", json!({"intent":"new live workspace"}));
+    let page = status_page(&mut server, json!({"max_bytes":4096}), 4096);
+    let row = &page["changes"][0];
+    assert_eq!(row["id"], id);
+    assert_eq!(row["truncated"], true);
+    assert_eq!(row["detail_via"], "zit_show");
+    let (_, shown) = server.call("zit_show", json!({"change":id}));
+    assert!(shown["summary"].as_str().unwrap().len() > 4096);
+    let mut cursor = page["pagination"]["next_cursor"].clone();
+    // If the compact row and workspace fit together, build a guaranteed multi-page fixture.
+    if cursor.is_null() {
+        for _ in 0..12 {
+            let (err, _) = server.call("zit_materialise", json!({"intent":"long ".repeat(200)}));
+            assert!(!err);
+        }
+        cursor = status_page(&mut server, json!({"max_bytes":4096}), 4096)["pagination"]["next_cursor"].clone();
+    }
+    assert!(cursor.is_string());
+    write(Path::new(live["path"].as_str().unwrap()), &[("a.txt", "changed")]);
+    let (err, why) = server.call("zit_status", json!({"max_bytes":4096,"cursor":cursor}));
+    assert!(err);
+    assert!(why.as_str().unwrap().contains("changed"), "{why}");
+    let (err, _) = server.call("zit_status", json!({"cursor":"invalid"}));
+    assert!(err);
+    let (err, _) = server.call("zit_status", json!({"max_bytes":1}));
+    assert!(err);
+}
+
+#[test]
+fn status_batch_is_rejected_before_any_member_runs_and_server_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = cli(dir.path());
+    let mut server = Server::start(&cli);
+    server.send(json!([
+        {"jsonrpc":"2.0","id":"create","method":"tools/call","params":{"name":"zit_materialise","arguments":{"intent":"must not run"}}},
+        {"jsonrpc":"2.0","id":"status","method":"tools/call","params":{"name":"zit_status","arguments":{}}}
+    ]));
+    let mut line = String::new();
+    server.stdout.read_line(&mut line).unwrap();
+    let replies: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(replies[0]["id"], "create");
+    assert_eq!(replies[1]["id"], "status");
+    assert_eq!(replies[0]["error"]["code"], -32600);
+    assert_eq!(replies[1]["error"]["code"], -32600);
+    let status = status_page(&mut server, json!({}), 524288);
+    assert_eq!(status["workspaces"], json!([]));
+    assert!(status.get("pagination").is_none());
+    server.send(json!({"jsonrpc":"2.0","id":"x".repeat(600),"method":"tools/call","params":{"name":"zit_status","arguments":{}}}));
+    line.clear();
+    server.stdout.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], Value::Null);
+    assert_eq!(reply["error"]["code"], -32600);
+    assert_eq!(server.request("ping", json!({}))["result"], json!({}));
 }

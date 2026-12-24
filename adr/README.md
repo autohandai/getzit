@@ -30,3 +30,4 @@ Why Zit is built the way it is, one decision per file, in the order they were ma
 - [ADR 26: Fewer git processes](0026-fewer-git-processes.md)
 - [ADR 27: Compatibility checks and integrations](0027-doctor-and-integrations.md)
 - [ADR 28: Workspace tasks, diffs and safety assessments](0028-workspace-status-and-safety.md)
+- [ADR 29: Byte-bound MCP status and paginate its inventories](0029-mcp-status-byte-budget.md)

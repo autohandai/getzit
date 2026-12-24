@@ -203,7 +203,7 @@ Tested with Pi 0.84.4 and the real `zit` binary (19 tests, and the commands driv
 | `zit_claim` | claim what you intend to write; a refusal names the holder |
 | `zit_read` | declare observed resources |
 | `zit_record` | snapshot a workspace into a change; returns what it wrote |
-| `zit_status` | current, speculative changes with their first three reasons (`omitted` counts the rest), workspaces |
+| `zit_status` | current, speculative changes with their first three reasons (`omitted` counts the rest), managed workspaces and Git worktrees; optional `max_bytes` and `cursor` |
 | `zit_show` | one change in full |
 | `zit_log` | accepted history with what each change cost (`limit`) |
 | `zit_diff` | a change's diff against its base (`change`; `against`, `stat`) |
@@ -215,7 +215,9 @@ Tested with Pi 0.84.4 and the real `zit` binary (19 tests, and the commands driv
 
 Thirteen tools; eleven without `--integrator`. The agent name recorded on a change defaults to the MCP client's own name.
 
-Errors: a tool that fails returns a result with `isError: true` and the message, for example `resources must be a list of strings` when `zit_claim` is given anything else. At the protocol level, a line that is not valid JSON or not UTF-8 gets `-32700` and the server keeps serving; a message that is not a JSON-RPC request object gets `-32600`; an unknown method `-32601`. JSON-RPC batches are answered as batches (an empty batch is `-32600`; a batch of notifications gets no reply).
+**Large statuses.** Call `zit_status` with no arguments as before. If it fits, the response shape is unchanged. Otherwise the response contains the three inventory arrays and `pagination`: `total` and `returned` counts per array, `truncated: true`, `max_bytes`, and `next_cursor`. Pass the cursor to the next call until it is null. The byte budget defaults to 524288 (512 KiB); `max_bytes` may be an integer from 4096 to 1048576 (1 MiB). It includes the entire JSON-RPC line, escaping and newline. Changes are listed first, then managed workspaces, then registered Git worktrees, preserving their existing order. All pages repeat current. If even one item or current cannot fit, a marked `truncated` preview gives its identity (or prefix), ordinal and digest; use `zit_show` for a change and local `zit status --json` for the full workspace/worktree inventory. Never interpret a partial page as the whole graph. A cursor is opaque and valid only for an unchanged overview; if invalidated, restart with no cursor. The CLI has no new limit.
+
+Errors: a tool that fails returns a result with `isError: true` and the message, for example `resources must be a list of strings` when `zit_claim` is given anything else. At the protocol level, a line that is not valid JSON or not UTF-8 gets `-32700` and the server keeps serving; a message that is not a JSON-RPC request object gets `-32600`; an unknown method `-32601`. JSON-RPC batches are answered as batches (an empty batch is `-32600`; a batch of notifications gets no reply). A batch containing a `zit_status` request is rejected before any member runs: send status alone so the response-line budget is meaningful. Other tools, including `zit_show`, are not byte-limited by status. Exceptionally large request IDs cannot be echoed within a bounded response and get a null-ID error.
 
 ## Things to know
 

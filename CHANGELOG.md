@@ -8,6 +8,8 @@ All notable changes to Zit. Versions follow [Semantic Versioning](https://semver
 
 - MCP `zit_status` lists at most three reasons per change, as the CLI does, with the rest counted in `omitted`; `zit_show` still gives them all. A repository with many stale changes produced a single 28.6 MB response line, and the client dropped the connection.
 
+- MCP `zit_status` bounds the complete response line (512 KiB default, 1 MiB maximum) and exposes a snapshot-checked continuation cursor across changes, workspaces and Git worktrees. Oversized individual rows are marked previews; CLI and `zit_show` stay full. Status requests must be sent outside JSON-RPC batches.
+
 ## 0.1.3 - 2026-10-27
 
 ### Added
