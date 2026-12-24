@@ -15,6 +15,8 @@ use std::path::Path;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+mod status_page;
+
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
@@ -69,8 +71,8 @@ fn all_tools() -> Value {
         ),
         tool(
             "zit_status",
-            "Everything that exists: the current state, every speculative change with its derived status (speculative, verified, invalid + reason), every live workspace.",
-            json!({}),
+            "List current, speculative changes, managed workspaces and Git worktrees. The default frame budget is 512 KiB (maximum 1 MiB). Follow pagination.next_cursor until null; restart if the snapshot changed. Lists the first few reasons per change; zit_show gives them all. Send status as a standalone request.",
+            json!({"max_bytes":{"type":"integer","minimum":4096,"maximum":1048576,"default":524288,"description":"Maximum JSON-RPC response bytes including LF."},"cursor":s("Opaque pagination.next_cursor from the previous page.")}),
             &[],
         ),
         tool(
@@ -171,7 +173,6 @@ fn call(cwd: &Path, client: &str, integrator: bool, name: &str, args: &Value) ->
                 let dispose = args["dispose"].as_bool().unwrap_or(false);
                 json!(api::record(&repo, text(args, "workspace")?, &opts, dispose)?)
             }
-            "zit_status" => json!(api::overview(&repo)?),
             "zit_show" => json!(api::detail(&repo, &change()?)?),
             "zit_log" => json!(api::log(&repo, args["limit"].as_u64().map(|n| n as usize))?),
             "zit_diff" => {
@@ -220,11 +221,15 @@ pub fn serve(cwd: &Path, integrator: bool, input: impl BufRead, mut output: impl
             Err(message) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": message}})),
             // A batch (protocol 2025-03-26) is answered with a batch; all notifications, no reply.
             Ok(Value::Array(batch)) if !batch.is_empty() => {
-                let mut replies = Vec::new();
-                for msg in &batch {
-                    replies.extend(handle(cwd, integrator, &mut client, msg)?);
+                if let Some(rejection) = status_page::reject_batch(&batch)? {
+                    Some(rejection)
+                } else {
+                    let mut replies = Vec::new();
+                    for msg in &batch {
+                        replies.extend(handle(cwd, integrator, &mut client, msg)?);
+                    }
+                    (!replies.is_empty()).then_some(Value::Array(replies))
                 }
-                (!replies.is_empty()).then_some(Value::Array(replies))
             }
             Ok(msg) => handle(cwd, integrator, &mut client, &msg)?,
         };
@@ -247,6 +252,9 @@ fn handle(cwd: &Path, integrator: bool, client: &mut String, msg: &Value) -> Res
         return Ok(Some(invalid(id.unwrap_or(Value::Null))));
     };
     let params = &msg["params"];
+    if method == "tools/call" && params["name"] == "zit_status" {
+        return id.as_ref().map(|id| status_page::respond(cwd, &params["arguments"], id)).transpose();
+    }
     let result = match method {
         "initialize" => {
             if let Some(name) = params["clientInfo"]["name"].as_str() {
